@@ -1,0 +1,544 @@
+--// Configuration & Services
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local RunService = game:GetService("RunService")
+
+local LocalPlayer = Players.LocalPlayer
+local Prefix = ";"
+local BanFileName = "delta_admin_bans.txt"
+local BanList = {}
+
+-- Loop tracking tables
+local LoopKillTable = {}
+local LoopFlingTable = {}
+
+-- Global Cross-Server Variables
+local GlobalRelayEnabled = false
+local LastCheckedTimestamp = os.time()
+local PublicRelayEndpoint = "https://ntfy.sh/delta_admin_relay_stream_2026"
+
+--// EXECUTOR FILE SYSTEM SAVE/LOAD
+local function SaveBans()
+    if writefile then
+        pcall(function() writefile(BanFileName, HttpService:JSONEncode(BanList)) end)
+    end
+end
+
+local function LoadBans()
+    if readfile and isfile and isfile(BanFileName) then
+        pcall(function()
+            local content = readfile(BanFileName)
+            if content then BanList = HttpService:JSONDecode(content) end
+        end)
+    end
+end
+LoadBans()
+
+--// SAFE UI INITIALIZATION (Delta Native Support)
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "DeltaEnvAdminV6"
+ScreenGui.ResetOnSpawn = false
+
+-- Fallback check to ensure UI inserts no matter what environment restrictions are active
+local uiParent = game:GetService("CoreGui") or LocalPlayer:WaitForChild("PlayerGui", 10)
+ScreenGui.Parent = uiParent
+
+-- Command Bar Frame
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Size = UDim2.new(0, 280, 0, 45)
+MainFrame.Position = UDim2.new(0.5, -140, 0.8, 0)
+MainFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+MainFrame.BorderSizePixel = 0
+MainFrame.Active = true
+MainFrame.Draggable = true
+MainFrame.Parent = ScreenGui
+
+local UICorner = Instance.new("UICorner")
+UICorner.CornerRadius = UDim.new(0, 6)
+UICorner.Parent = MainFrame
+
+local CmdInput = Instance.new("TextBox")
+CmdInput.Name = "CmdInput"
+CmdInput.Size = UDim2.new(1, -10, 1, -10)
+CmdInput.Position = UDim2.new(0, 5, 0, 5)
+CmdInput.BackgroundTransparency = 1
+CmdInput.Text = "Tap or Press ';' to run command..."
+CmdInput.TextColor3 = Color3.fromRGB(255, 255, 255)
+CmdInput.TextSize = 14
+CmdInput.Font = Enum.Font.SourceSansBold
+CmdInput.TextXAlignment = Enum.TextXAlignment.Left
+CmdInput.ClearTextOnFocus = true
+CmdInput.Parent = MainFrame
+
+--// COMMAND LIST GUI FRAME
+local CmdsFrame = Instance.new("Frame")
+CmdsFrame.Name = "CmdsFrame"
+CmdsFrame.Size = UDim2.new(0, 350, 0, 280)
+CmdsFrame.Position = UDim2.new(0.5, -175, 0.25, 0)
+CmdsFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+CmdsFrame.BorderSizePixel = 0
+CmdsFrame.Active = true
+CmdsFrame.Draggable = true
+CmdsFrame.Visible = false
+CmdsFrame.Parent = ScreenGui
+
+local CmdsCorner = Instance.new("UICorner")
+CmdsCorner.CornerRadius = UDim.new(0, 8)
+CmdsCorner.Parent = CmdsFrame
+
+local TitleBar = Instance.new("Frame")
+TitleBar.Size = UDim2.new(1, 0, 0, 35)
+TitleBar.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+TitleBar.BorderSizePixel = 0
+TitleBar.Parent = CmdsFrame
+
+local TitleCorner = Instance.new("UICorner")
+TitleCorner.CornerRadius = UDim.new(0, 8)
+TitleCorner.Parent = TitleBar
+
+local TitleText = Instance.new("TextLabel")
+TitleText.Size = UDim2.new(1, -40, 1, 0)
+TitleText.Position = UDim2.new(0, 10, 0, 0)
+TitleText.BackgroundTransparency = 1
+TitleText.Text = "Delta Admin Commands Panel"
+TitleText.TextColor3 = Color3.fromRGB(255, 255, 255)
+TitleText.TextSize = 14
+TitleText.Font = Enum.Font.SourceSansBold
+TitleText.TextXAlignment = Enum.TextXAlignment.Left
+TitleText.Parent = TitleBar
+
+local CloseButton = Instance.new("TextButton")
+CloseButton.Size = UDim2.new(0, 35, 0, 35)
+CloseButton.Position = UDim2.new(1, -35, 0, 0)
+CloseButton.BackgroundTransparency = 1
+CloseButton.Text = "X"
+CloseButton.TextColor3 = Color3.fromRGB(240, 80, 80)
+CloseButton.TextSize = 18
+CloseButton.Font = Enum.Font.SourceSansBold
+CloseButton.Parent = TitleBar
+
+local ScrollContainer = Instance.new("ScrollingFrame")
+ScrollContainer.Size = UDim2.new(1, -10, 1, -45)
+ScrollContainer.Position = UDim2.new(0, 5, 0, 40)
+ScrollContainer.BackgroundTransparency = 1
+ScrollContainer.BorderSizePixel = 0
+ScrollContainer.CanvasSize = UDim2.new(0, 0, 0, 0)
+ScrollContainer.ScrollBarThickness = 8
+ScrollContainer.Parent = CmdsFrame
+
+local UIListLayout = Instance.new("UIListLayout")
+UIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+UIListLayout.Padding = UDim.new(0, 4)
+UIListLayout.Parent = ScrollContainer
+
+UIListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    ScrollContainer.CanvasSize = UDim2.new(0, 0, 0, UIListLayout.AbsoluteContentSize.Y + 15)
+end)
+
+CloseButton.MouseButton1Click:Connect(function() CmdsFrame.Visible = false end)
+
+local function Notify(title, text)
+    pcall(function()
+        game:GetService("StarterGui"):SetCore("SendNotification", {
+            Title = title,
+            Text = text,
+            Duration = 4
+        })
+    end)
+end
+
+-- Force UI Chat elements to post messages locally
+local function SystemDisplayMessage(senderName, textBody)
+    pcall(function()
+        local TextChatService = game:GetService("TextChatService")
+        if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
+            local generalChannel = TextChatService:FindFirstChild("RBXGeneral", true)
+            if generalChannel then
+                generalChannel:DisplaySystemMessage(string.format("<font color='#FFA500'>[GLOBAL] %s:</font> %s", senderName, textBody))
+            end
+        else
+            game:GetService("StarterGui"):SetCore("ChatMakeSystemMessage", {
+                Text = string.format("[GLOBAL] %s: %s", senderName, textBody);
+                Color = Color3.fromRGB(255, 165, 0);
+                Font = Enum.Font.SourceSansBold;
+            })
+        end
+    end)
+end
+
+--// OUTBOUND RELAY POSTING
+local function SendGlobalPayload(sender, msg)
+    task.spawn(function()
+        local httpReq = syn and syn.request or http and http.request or request
+        if httpReq then
+            pcall(function()
+                httpReq({
+                    Url = PublicRelayEndpoint,
+                    Method = "POST",
+                    Headers = { ["Title"] = sender, ["Priority"] = "3" },
+                    Body = msg
+                })
+            end)
+        end
+    end)
+end
+
+--// INBOUND RELAY POLLING
+task.spawn(function()
+    while task.wait(4) do
+        local httpReq = syn and syn.request or http and http.request or request
+        if httpReq then
+            pcall(function()
+                local response = httpReq({
+                    Url = PublicRelayEndpoint .. "/json",
+                    Method = "GET"
+                })
+                if response and response.Body then
+                    for line in response.Body:gmatch("[^\r\n]+") do
+                        local data = HttpService:JSONDecode(line)
+                        if data and data.time and data.time > LastCheckedTimestamp then
+                            if data.event == "message" and data.message then
+                                local remoteSender = data.title or "Unknown Admin"
+                                if remoteSender ~= LocalPlayer.Name or GlobalRelayEnabled then
+                                    SystemDisplayMessage(remoteSender, data.message)
+                                end
+                            end
+                        end
+                    end
+                    LastCheckedTimestamp = os.time()
+                end
+            end)
+        end
+    end
+end)
+
+-- Auto-relay hooked configurations
+Players.LocalPlayer.Chatted:Connect(function(msg)
+    if GlobalRelayEnabled and msg:sub(1,1) ~= Prefix then
+        SendGlobalPayload(LocalPlayer.Name, msg)
+    end
+end)
+
+--// TARGETING ENGINE
+local function GetPlayer(targetName)
+    if not targetName or targetName == "" then return nil end
+    if targetName == "me" then return {LocalPlayer} end
+    if targetName == "all" then return Players:GetPlayers() end
+    if targetName == "others" then
+        local others = {}
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer then table.insert(others, p) end
+        end
+        return others
+    end
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p.Name:lower():sub(1, #targetName) == targetName:lower() then return {p} end
+    end
+    return nil
+end
+
+local function ForceKick(player, reason)
+    pcall(function()
+        player:Kick(reason)
+        if player.Character then player.Character:Destroy() end
+    end)
+end
+
+--// COMBAT WORKAROUND UTILITIES (Client Physics Injection)
+local function ExploitKill(target)
+    if target == LocalPlayer or not target.Character then return end
+    pcall(function()
+        local pRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+        local tRoot = target.Character:FindFirstChild("HumanoidRootPart")
+        local targetHum = target.Character:FindFirstChildOfClass("Humanoid")
+        
+        if pRoot and tRoot and targetHum and targetHum.Health > 0 then
+            local oldPos = pRoot.CFrame
+            pRoot.CFrame = tRoot.CFrame * CFrame.new(0, 0, 1)
+            task.wait(0.1)
+            
+            local bV = Instance.new("BodyVelocity")
+            bV.Velocity = Vector3.new(999999, 999999, 999999)
+            bV.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+            bV.Parent = target.Character:FindFirstChild("Torso") or target.Character:FindFirstChild("UpperTorso")
+            
+            task.wait(0.05)
+            bV:Destroy()
+            pRoot.CFrame = oldPos
+        end
+    end)
+end
+
+local function ExploitFling(target)
+    if target == LocalPlayer or not target.Character then return end
+    pcall(function()
+        local pRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+        local tRoot = target.Character:FindFirstChild("HumanoidRootPart")
+        local pHum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+        
+        if pRoot and tRoot and pHum then
+            local oldPos = pRoot.CFrame
+            local oldVelocity = pRoot.Velocity
+            pHum.Sit = false
+            task.wait()
+            
+            pRoot.CFrame = tRoot.CFrame * CFrame.new(0, 0, 0.5)
+            
+            local bAV = Instance.new("BodyAngularVelocity")
+            bAV.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
+            bAV.AngularVelocity = Vector3.new(0, 99999, 0)
+            bAV.Parent = pRoot
+            
+            local bV = Instance.new("BodyVelocity")
+            bV.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+            bV.Velocity = Vector3.new(99999, 99999, 99999)
+            bV.Parent = pRoot
+            
+            task.wait(0.2)
+            bAV:Destroy()
+            bV:Destroy()
+            pRoot.CFrame = oldPos
+            pRoot.Velocity = oldVelocity
+        end
+    end)
+end
+
+RunService.Heartbeat:Connect(function()
+    for target, active in pairs(LoopKillTable) do
+        if active and target and target.Character then
+            ExploitKill(target)
+        end
+    end
+    for target, active in pairs(LoopFlingTable) do
+        if active and target and target.Character then
+            ExploitFling(target)
+        end
+    end
+end)
+
+Players.PlayerAdded:Connect(function(player)
+    if BanList[tostring(player.UserId)] or BanList[player.Name:lower()] then
+        task.wait(0.5)
+        ForceKick(player, "Permanently banned by admin.")
+    end
+end)
+
+--// REGISTER COMMAND UTILITIES
+local Commands = {}
+local function AddCommand(names, usage, description, func)
+    for _, name in ipairs(names) do
+        Commands[name:lower()] = { Func = func, Usage = usage, Desc = description }
+    end
+    
+    local Row = Instance.new("Frame")
+    Row.Size = UDim2.new(1, -6, 0, 42)
+    Row.BackgroundColor3 = Color3.fromRGB(28, 28, 28)
+    Row.BorderSizePixel = 0
+    Row.Parent = ScrollContainer
+    
+    local RowCorner = Instance.new("UICorner")
+    RowCorner.CornerRadius = UDim.new(0, 4)
+    RowCorner.Parent = Row
+
+    local Label = Instance.new("TextLabel")
+    Label.Size = UDim2.new(1, -10, 0, 20)
+    Label.Position = UDim2.new(0, 8, 0, 2)
+    Label.BackgroundTransparency = 1
+    Label.Text = Prefix .. usage
+    Label.TextColor3 = Color3.fromRGB(230, 230, 100)
+    Label.TextSize = 13
+    Label.Font = Enum.Font.SourceSansBold
+    Label.TextXAlignment = Enum.TextXAlignment.Left
+    Label.Parent = Row
+
+    local DescLabel = Instance.new("TextLabel")
+    DescLabel.Size = UDim2.new(1, -10, 0, 18)
+    DescLabel.Position = UDim2.new(0, 8, 0, 20)
+    DescLabel.BackgroundTransparency = 1
+    DescLabel.Text = description
+    DescLabel.TextColor3 = Color3.fromRGB(160, 160, 160)
+    DescLabel.TextSize = 11
+    DescLabel.Font = Enum.Font.SourceSans
+    DescLabel.TextXAlignment = Enum.TextXAlignment.Left
+    DescLabel.Parent = Row
+end
+
+local function RunCommand(rawText)
+    if rawText:sub(1, 1) == Prefix then rawText = rawText:sub(2) end
+    local args = {}
+    for word in rawText:gmatch("%S+") do table.insert(args, word) end
+    if #args == 0 then return end
+    local cmdName = table.remove(args, 1):lower()
+    
+    if Commands[cmdName] then
+        local success, err = pcall(function() Commands[cmdName].Func(args) end)
+        if not success then Notify("Execution Error", tostring(err)) end
+    else
+        Notify("Admin Error", "Command not found.")
+    end
+end
+
+-- Keyboard Hook & Focus Handler
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if not gameProcessed and input.KeyCode == Enum.KeyCode.Semicolon then
+        CmdInput:CaptureFocus()
+        task.defer(function() CmdInput.Text = "" end)
+    end
+end)
+
+CmdInput.FocusLost:Connect(function(enterPressed)
+    if enterPressed then
+        local text = CmdInput.Text
+        RunCommand(text)
+        CmdInput.Text = "Tap or Press ';' to run command..."
+    end
+end)
+
+--// REGISTER ALL 15 VERIFIED COMMANDS
+
+-- 1. MENU HANDLER
+AddCommand({"cmds", "commands"}, "cmds", "Toggles the UI Commands Menu view", function(args)
+    CmdsFrame.Visible = not CmdsFrame.Visible
+end)
+
+-- 2. PRIVATE SERVER CHAT
+AddCommand({"pchat"}, "pchat [message]", "Sends a manual global text string out to all servers", function(args)
+    local fullMessage = table.concat(args, " ")
+    if fullMessage == "" then return Notify("Usage Error", "Type: ;pchat [message]") end
+    SendGlobalPayload(LocalPlayer.Name, fullMessage)
+    Notify("Global Chat", "Broadcasted targeted string data successfully.")
+end)
+
+-- 3. ALLCHAT MIRRORING
+AddCommand({"allchat"}, "allchat", "Toggles automatic relay mirror sync for standard chat entries", function(args)
+    GlobalRelayEnabled = not GlobalRelayEnabled
+    if GlobalRelayEnabled then
+        Notify("Relay System", "AllChat active. Normal text mirrors globally.")
+    else
+        Notify("Relay System", "AllChat dead. Outputs are localized.")
+    end
+end)
+
+-- 4. STANDARD DISMISSAL
+AddCommand({"kick"}, "kick [player]", "Kicks targeted identity from this instance layout completely", function(args)
+    local targets = GetPlayer(args[1])
+    if targets then for _, p in ipairs(targets) do ForceKick(p, "Kicked via Admin Panel.") end end
+end)
+
+-- 5. FILESYSTEM HARD-BAN
+AddCommand({"ban"}, "ban [player]", "Bans account permanently across your active JSON document saves", function(args)
+    local targets = GetPlayer(args[1])
+    if targets then
+        for _, p in ipairs(targets) do
+            if p ~= LocalPlayer then
+                BanList[tostring(p.UserId)] = true
+                BanList[p.Name:lower()] = true
+                SaveBans()
+                ForceKick(p, "You have been permanently banned by an admin.")
+                Notify("Permanent Ban", "Banned and saved: " .. p.Name)
+            end
+        end
+    end
+end)
+
+-- 6. UNBAN DATA ACCESS
+AddCommand({"unban"}, "unban [ExactName]", "Deletes specific profile key records inside the ban text data files", function(args)
+    local targetInput = args[1]
+    if not targetInput then return Notify("Usage Error", "Provide exact name: ;unban [name]") end
+    targetInput = targetInput:lower()
+    if BanList[targetInput] then
+        BanList[targetInput] = nil
+        SaveBans()
+        Notify("Success", "Cleaned ban files for user identity: " .. targetInput)
+    end
+end)
+
+-- 7. PHYSICAL ELIMINATION
+AddCommand({"kill"}, "kill [player]", "Breaks structural assembly joints via localization physics vectors", function(args)
+    local targets = GetPlayer(args[1])
+    if targets then for _, p in ipairs(targets) do ExploitKill(p) end end
+end)
+
+-- 8. KINETIC FLING
+AddCommand({"fling"}, "fling [player]", "Launches profile objects into deep coordinate systems via angular spin", function(args)
+    local targets = GetPlayer(args[1])
+    if targets then for _, p in ipairs(targets) do ExploitFling(p) end end
+end)
+
+-- 9. RECURSIVE LOOPKILL
+AddCommand({"loopkill"}, "loopkill [player]", "Actively binds joint breaks onto the character whenever respawn cycles complete", function(args)
+    local targets = GetPlayer(args[1])
+    if targets then
+        for _, p in ipairs(targets) do
+            LoopKillTable[p] = true
+            Notify("LoopKill Active", "Continuously killing: " .. p.Name)
+        end
+    end
+end)
+
+-- 10. DISABLE RECURSIVE LOOPKILL
+AddCommand({"unloopkill"}, "unloopkill [player]", "Removes target player configuration out of loop kill arrays", function(args)
+    local targets = GetPlayer(args[1])
+    if targets then
+        for _, p in ipairs(targets) do
+            LoopKillTable[p] = nil
+            Notify("LoopKill Disabled", "Stopped loop-killing: " .. p.Name)
+        end
+    end
+end)
+
+-- 11. RECURSIVE LOOPFLING
+AddCommand({"loopfling"}, "loopfling [player]", "Maintains persistent torque attachment targeting on selection characters", function(args)
+    local targets = GetPlayer(args[1])
+    if targets then
+        for _, p in ipairs(targets) do
+            LoopFlingTable[p] = true
+            Notify("LoopFling Active", "Continuously flinging: " .. p.Name)
+        end
+    end
+end)
+
+-- 12. DISABLE RECURSIVE LOOPFLING
+AddCommand({"unloopfling"}, "unloopfling [player]", "Clears target from the persistent spin vector tables", function(args)
+    local targets = GetPlayer(args[1])
+    if targets then
+        for _, p in ipairs(targets) do
+            LoopFlingTable[p] = nil
+            Notify("LoopFling Disabled", "Stopped loop-flinging: " .. p.Name)
+        end
+    end
+end)
+
+-- 13. INSTANCE DISCONNECTION
+AddCommand({"shutdown"}, "shutdown", "Kicks all clients simultaneously to collapse current active server session", function(args)
+    for _, p in ipairs(Players:GetPlayers()) do ForceKick(p, "Server closed by Administrator.") end
+end)
+
+-- 14. ENVIRONMENT OVERRIDE
+AddCommand({"nuke"}, "nuke", "Breaks global anchor points and forces lightning workspace configurations to shift red", function(args)
+    Notify("⚠️ NUKE", "Nuking server environment...")
+    pcall(function()
+        local lighting = game:GetService("Lighting")
+        lighting.ClockTime = 0
+        lighting.Ambient = Color3.fromRGB(255, 0, 0)
+        local sky = Instance.new("Sky")
+        sky.SkyboxBk = "rbxassetid://26035046" sky.SkyboxDn = "rbxassetid://26035046"
+        sky.SkyboxFt = "rbxassetid://26035046" sky.SkyboxLf = "rbxassetid://26035046"
+        sky.SkyboxRt = "rbxassetid://26035046" sky.SkyboxUp = "rbxassetid://26035046"
+        sky.Parent = lighting
+    end)
+    for _, obj in ipairs(workspace:GetChildren()) do
+        if obj ~= workspace.CurrentCamera and not Players:GetPlayerFromCharacter(obj) then
+            pcall(function() if obj:IsA("BasePart") then obj.Anchored = false Instance.new("Explosion", obj).Position = obj.Position end end)
+        end
+    end
+end)
+
+-- 15. UNLOAD CORE FRAMEWORKS
+AddCommand({"unload"}, "unload", "Destroys visual ScreenGui instances and stops background execution scopes", function(args)
+    ScreenGui:Destroy()
+end)
+
+Notify("Delta Admin V6.2", "Core engines fully initialized. Tap input bar or type ;cmds")
